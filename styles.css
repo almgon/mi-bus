@@ -1,0 +1,82 @@
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#f2f5fa,#0a1222);
+  --card:light-dark(#ffffff,#131e33);
+  --ink:light-dark(#0b1a33,#e8eefb);
+  --muted:light-dark(#5b6b85,#93a3c0);
+  --brand:#0b3d91;
+  --accent:#ffc400;
+  --soon:#e0262f;
+  --line:light-dark(#dde4ef,#22314f);
+}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;
+  padding:env(safe-area-inset-top) 0 calc(72px + env(safe-area-inset-bottom));overflow-x:clip;-webkit-tap-highlight-color:transparent}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:12px 16px;background:var(--brand);color:#fff}
+.top h1{margin:0;font-size:22px;flex:1}
+.top .muted{color:#c9d6f2;font-size:13px}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+.icon{font-size:24px;width:44px;height:44px;border-radius:50%;color:#fff}
+.icon.spin{animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+main{padding:12px 12px 0;max-width:720px;margin:0 auto}
+.muted{color:var(--muted)}
+.msg{padding:12px 14px;border-radius:12px;background:light-dark(#fff4cc,#3a3010);margin:0 0 12px;font-size:15px}
+.msg.err{background:light-dark(#fde2e2,#3d1418)}
+.empty{text-align:center;padding:40px 16px}
+
+.primary{background:var(--brand);color:#fff;padding:12px 18px;border-radius:12px;min-height:44px;font-weight:600}
+.danger{color:var(--soon);padding:12px 10px;min-height:44px}
+.wide{width:100%}
+.row{display:flex;gap:8px;align-items:center;margin:12px 0}
+.row.end{justify-content:space-between}
+input,select{font-size:16px;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:100%;min-height:44px}
+label{display:block;margin:12px 0;font-size:14px;color:var(--muted)}
+label input,label select{margin-top:6px}
+.row input{flex:1}
+.row select{width:auto}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+
+/* tarjeta de parada */
+.stop{background:var(--card);border-radius:16px;margin:0 0 12px;overflow:hidden;box-shadow:0 1px 2px #0002}
+.stop header{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.stop h2{margin:0;font-size:17px;flex:1;line-height:1.25}
+.stop h2 small{display:block;font-weight:400;color:var(--muted);font-size:13px}
+.stop .edit{min-width:44px;min-height:44px;font-size:20px;color:var(--muted)}
+.arr{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 12px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+.arr:last-child{border-bottom:0}
+.badge{background:var(--brand);color:#fff;font-weight:700;border-radius:8px;padding:4px 8px;min-width:48px;text-align:center;font-size:16px}
+.badge.n{background:#1b1b1b}
+.dest{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.times{text-align:right;white-space:nowrap}
+.min{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+.min.soon{color:var(--soon)}
+.next{font-size:13px;color:var(--muted)}
+.stop .note{padding:12px 14px;color:var(--muted);font-size:14px}
+
+/* resultados de búsqueda */
+.near{display:flex;gap:12px;align-items:center;background:var(--card);border-radius:14px;padding:12px 14px;margin:0 0 10px}
+.near div{flex:1}
+.near b{display:block}
+.near .lines{font-size:13px;color:var(--muted)}
+.near button{min-width:44px;min-height:44px;font-size:24px}
+
+/* pestañas */
+.tabs{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom);z-index:5}
+.tabs button{flex:1;display:flex;flex-direction:column;align-items:center;padding:8px 0 6px;font-size:22px;min-height:56px;color:var(--muted)}
+.tabs span{font-size:11px}
+.tabs .on{color:var(--brand)}
+@media (prefers-color-scheme:dark){.tabs .on{color:var(--accent)}}
+
+dialog{border:0;border-radius:18px;padding:18px;width:min(92vw,460px);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:#0008}
+dialog h3{margin:0 0 4px}
+#linesBox{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#linesBox label{display:flex;align-items:center;gap:6px;margin:0;padding:8px 12px;border:1px solid var(--line);border-radius:10px;color:var(--ink);font-size:15px;min-height:44px}
+#linesBox input{width:auto;min-height:0;margin:0}
+details{margin:12px 0}
+summary{cursor:pointer;color:var(--muted);min-height:44px;display:flex;align-items:center}
