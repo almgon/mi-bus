@@ -10,9 +10,18 @@
     set(k, v) { try { localStorage.setItem('mibus.' + k, JSON.stringify(v)); } catch {} }
   };
   let cfg = store.get('cfg', { mode: 'user', c1: '', c2: '', apiBase: '', interval: 30 });
-  // favs: [{id:'4281', name:'Av. Ciudad de Barcelona', alias:'', lines:['4','71'] }]
-  let favs = store.get('favs', []);
-  const saveFavs = () => store.set('favs', favs);
+  // groups: [{id:'g1', name:'Casa', stops:[{id:'4281', name:'Av. ...', alias:'', lines:['4'], allLines:[...]}]}]
+  const uid = () => 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  let groups = store.get('groups', null);
+  if (!groups) {
+    // migración desde la versión anterior (lista única de paradas)
+    groups = [{ id: uid(), name: 'Casa', stops: store.get('favs', []) }, { id: uid(), name: 'Trabajo', stops: [] }];
+  }
+  let ui = store.get('ui', { group: groups[0]?.id, mode: 'all' });
+  if (!groups.some(g => g.id === ui.group)) ui.group = groups[0]?.id;
+  const save = () => { store.set('groups', groups); store.set('ui', ui); };
+  save();
+  const curGroup = () => groups.find(g => g.id === ui.group) || groups[0];
 
   // ---------- API EMT ----------
   const base = () => (cfg.apiBase || 'https://openapi.emtmadrid.es').replace(/\/+$/, '');
@@ -94,7 +103,8 @@
   function go(view) {
     for (const v of ['home', 'search', 'settings']) $('view-' + v).hidden = v !== view;
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.go === view));
-    if (view === 'home') refresh();
+    if (view === 'home') { renderGroups(); refresh(); }
+    if (view === 'search') { renderTargets(); renderNear(); }
   }
   document.addEventListener('click', e => {
     const b = e.target.closest('[data-go]');
@@ -109,66 +119,130 @@
     return e.message || String(e);
   }
 
-  // ---------- formato de tiempos ----------
   function fmt(secs) {
     if (!isFinite(secs)) return '—';
     if (secs >= 999999) return '+20';
     if (secs < 60) return '<1';
     return String(Math.round(secs / 60));
   }
+  const stopTitle = s => s.alias || s.name || 'Parada ' + s.id;
+
+  // ---------- barra de apartados ----------
+  function renderGroups() {
+    $('groupBar').innerHTML = groups.map(g =>
+      `<button role="tab" data-group="${esc(g.id)}" class="${g.id === ui.group ? 'on' : ''}" aria-selected="${g.id === ui.group}">${esc(g.name)}${g.id === ui.group ? '<span class="pen" aria-label="Editar apartado">✎</span>' : ''}</button>`
+    ).join('') + '<button class="add" data-newgroup aria-label="Nuevo apartado">＋ Nuevo</button>';
+    $('modeAll').classList.toggle('on', ui.mode === 'all');
+    $('modeStop').classList.toggle('on', ui.mode !== 'all');
+  }
+  $('groupBar').addEventListener('click', e => {
+    if (e.target.closest('[data-newgroup]')) return openGroupDialog(null);
+    const b = e.target.closest('[data-group]');
+    if (!b) return;
+    if (b.dataset.group === ui.group) return openGroupDialog(curGroup()); // segundo toque = editar
+    ui.group = b.dataset.group; save();
+    renderGroups(); refresh();
+  });
+  $('modeAll').addEventListener('click', () => { ui.mode = 'all'; save(); renderGroups(); renderHome(); });
+  $('modeStop').addEventListener('click', () => { ui.mode = 'stop'; save(); renderGroups(); renderHome(); });
+
+  let groupEditing = null;
+  function openGroupDialog(g) {
+    groupEditing = g;
+    $('groupTitle').textContent = g ? 'Editar apartado' : 'Nuevo apartado';
+    $('groupName').value = g ? g.name : '';
+    $('groupDelete').hidden = !g || groups.length < 2;
+    $('groupDialog').showModal();
+  }
+  $('groupDialog').addEventListener('close', () => {
+    const v = $('groupDialog').returnValue;
+    const name = $('groupName').value.trim();
+    if (v === 'ok' && name) {
+      if (groupEditing) groupEditing.name = name;
+      else { const g = { id: uid(), name, stops: [] }; groups.push(g); ui.group = g.id; }
+    } else if (v === 'delete' && groupEditing && groups.length > 1) {
+      groups = groups.filter(g => g !== groupEditing);
+      ui.group = groups[0].id;
+    }
+    groupEditing = null; save(); renderGroups(); refresh();
+  });
 
   // ---------- vista: mis paradas ----------
-  let cache = {}; // stopId -> {name, list, error}
+  let cache = {}; // stopId -> {name, list, error, at}
+  function visibleArrivals(s) {
+    const c = cache[s.id];
+    if (!c || !c.list) return [];
+    const byLine = {};
+    for (const a of c.list) {
+      if (s.lines && s.lines.length && !s.lines.includes(a.line)) continue;
+      const k = a.line + '|' + a.dest;
+      (byLine[k] = byLine[k] || { line: a.line, dest: a.dest, t: [], stop: s }).t.push(a.secs);
+    }
+    return Object.values(byLine).map(r => (r.t.sort((x, y) => x - y), r));
+  }
+  function rowHtml(r, showStop, best) {
+    const soon = r.t[0] < 180;
+    const next = r.t[1] != null ? `luego ${fmt(r.t[1])} min` : '';
+    return `<div class="arr${best ? ' best' : ''}">
+      <span class="badge${/^N/i.test(r.line) ? ' n' : ''}">${esc(r.line)}</span>
+      <span class="dest">${esc(r.dest)}</span>
+      <span class="times"><span class="min${soon ? ' soon' : ''}">${esc(fmt(r.t[0]))}</span> <span class="next">min</span><br><span class="next">${esc(next)}</span></span>
+      ${showStop ? `<span class="where">🚏 ${esc(stopTitle(r.stop))} · nº ${esc(r.stop.id)}</span>` : ''}
+    </div>`;
+  }
   function renderHome() {
-    $('emptyHome').hidden = favs.length > 0;
-    $('favList').innerHTML = favs.map(f => {
-      const c = cache[f.id];
-      let body = '';
+    const g = curGroup();
+    const stops = g ? g.stops : [];
+    $('emptyHome').hidden = stops.length > 0;
+    if (!stops.length) { $('favList').innerHTML = ''; return; }
+
+    if (ui.mode === 'all') {
+      // todas las líneas de todas las paradas del apartado, ordenadas por llegada
+      const rows = stops.flatMap(visibleArrivals).sort((a, b) => a.t[0] - b.t[0]);
+      const errs = stops.filter(s => cache[s.id]?.error);
+      const loading = stops.some(s => !cache[s.id]);
+      const edits = stops.map(s => `<button class="chip" data-edit="${esc(s.id)}">✎ ${esc(stopTitle(s))}</button>`).join('');
+      $('favList').innerHTML = `<article class="stop">
+        <header><h2>${esc(g.name)}<small>${stops.length} parada${stops.length > 1 ? 's' : ''} · el primero en llegar arriba</small></h2></header>
+        ${rows.length ? rows.map((r, i) => rowHtml(r, true, i === 0 && r.t[0] < 999999)).join('')
+          : `<div class="note">${loading ? 'Cargando…' : 'Sin autobuses previstos ahora mismo.'}</div>`}
+        ${errs.map(s => `<div class="note">⚠️ ${esc(stopTitle(s))}: ${esc(cache[s.id].error)}</div>`).join('')}
+      </article>
+      <div class="chips">${edits}</div>`;
+      return;
+    }
+
+    $('favList').innerHTML = stops.map(s => {
+      const c = cache[s.id];
+      let body;
       if (!c) body = '<div class="note">Cargando…</div>';
       else if (c.error) body = `<div class="note">⚠️ ${esc(c.error)}</div>`;
       else {
-        const byLine = {};
-        for (const a of c.list) {
-          if (f.lines && f.lines.length && !f.lines.includes(a.line)) continue;
-          const k = a.line + '|' + a.dest;
-          (byLine[k] = byLine[k] || { line: a.line, dest: a.dest, t: [] }).t.push(a.secs);
-        }
-        const rows = Object.values(byLine)
-          .map(r => (r.t.sort((x, y) => x - y), r))
-          .sort((a, b) => a.t[0] - b.t[0]);
-        body = rows.length ? rows.map(r => {
-          const m = fmt(r.t[0]);
-          const soon = r.t[0] < 180;
-          const next = r.t[1] != null ? `luego ${fmt(r.t[1])} min` : '';
-          return `<div class="arr">
-            <span class="badge${/^N/i.test(r.line) ? ' n' : ''}">${esc(r.line)}</span>
-            <span class="dest">${esc(r.dest)}</span>
-            <span class="times"><span class="min${soon ? ' soon' : ''}">${esc(m)}</span> <span class="next">min</span><br><span class="next">${esc(next)}</span></span>
-          </div>`;
-        }).join('') : '<div class="note">Sin autobuses previstos ahora mismo.</div>';
+        const rows = visibleArrivals(s).sort((a, b) => a.t[0] - b.t[0]);
+        body = rows.length ? rows.map(r => rowHtml(r, false)).join('') : '<div class="note">Sin autobuses previstos ahora mismo.</div>';
       }
-      const title = f.alias || f.name || c?.name || 'Parada ' + f.id;
-      const sub = (f.alias ? (f.name || '') + ' · ' : '') + 'nº ' + f.id + (f.lines?.length ? ' · líneas ' + f.lines.join(', ') : '');
+      const sub = (s.alias && s.name ? s.name + ' · ' : '') + 'nº ' + s.id + (s.lines?.length ? ' · líneas ' + s.lines.join(', ') : '');
       return `<article class="stop">
-        <header><h2>${esc(title)}<small>${esc(sub)}</small></h2>
-        <button class="edit" data-edit="${esc(f.id)}" aria-label="Editar parada">✎</button></header>
+        <header><h2>${esc(stopTitle(s))}<small>${esc(sub)}</small></h2>
+        <button class="edit" data-edit="${esc(s.id)}" aria-label="Editar parada">✎</button></header>
         ${body}</article>`;
     }).join('');
   }
 
   let busy = false, lastOk = 0;
   async function refresh() {
-    if (busy || !favs.length) { renderHome(); return; }
+    const g = curGroup();
+    if (busy || !g || !g.stops.length) { renderHome(); return; }
     if (!cfg.c1) { msg($('homeMsg'), 'Primero configura tu acceso a la API de la EMT en Ajustes.'); renderHome(); return; }
     busy = true; $('refreshBtn').classList.add('spin');
     msg($('homeMsg'), '');
     renderHome();
-    await Promise.all(favs.map(async f => {
+    await Promise.all(g.stops.map(async s => {
       try {
-        const r = await arrivals(f.id);
-        cache[f.id] = r;
-        if (r.name && !f.name) { f.name = r.name; saveFavs(); }
-      } catch (e) { cache[f.id] = { ...(cache[f.id] || {}), error: explain(e) }; }
+        const r = await arrivals(s.id);
+        cache[s.id] = r;
+        if (r.name && !s.name) { s.name = r.name; save(); }
+      } catch (e) { cache[s.id] = { ...(cache[s.id] || {}), error: explain(e) }; }
     }));
     lastOk = Date.now();
     $('updated').textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -177,7 +251,6 @@
   }
   $('refreshBtn').addEventListener('click', refresh);
 
-  // auto-actualización solo con la app visible
   let timer = null;
   function schedule() {
     clearInterval(timer);
@@ -187,18 +260,16 @@
     if (!document.hidden && Date.now() - lastOk > 10000 && !$('view-home').hidden) refresh();
   });
 
-  // ---------- editar parada (líneas / alias / quitar) ----------
+  // ---------- editar parada dentro del apartado ----------
   let editing = null;
   $('favList').addEventListener('click', async e => {
     const b = e.target.closest('[data-edit]');
     if (!b) return;
-    editing = favs.find(f => f.id === b.dataset.edit);
+    editing = curGroup().stops.find(s => s.id === b.dataset.edit);
     if (!editing) return;
     $('linesTitle').textContent = (editing.name || 'Parada') + ' · nº ' + editing.id;
     $('aliasInput').value = editing.alias || '';
-    let all = editing.allLines || [];
-    const fromCache = (cache[editing.id]?.list || []).map(a => a.line);
-    all = [...new Set([...all, ...fromCache, ...(editing.lines || [])])];
+    let all = [...new Set([...(editing.allLines || []), ...(cache[editing.id]?.list || []).map(a => a.line), ...(editing.lines || [])])];
     if (!all.length) { try { all = (await stopDetail(editing.id)).lines; } catch {} }
     all.sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
     $('linesBox').innerHTML = all.length
@@ -208,39 +279,44 @@
   });
   $('linesDialog').addEventListener('close', () => {
     if (!editing) return;
-    const v = $('linesDialog').returnValue;
-    if (v === 'remove') {
-      favs = favs.filter(f => f !== editing);
-      delete cache[editing.id];
-    } else if (v === 'ok') {
+    const v = $('linesDialog').returnValue, g = curGroup();
+    if (v === 'remove') g.stops = g.stops.filter(s => s !== editing);
+    else if (v === 'ok') {
       editing.lines = [...$('linesBox').querySelectorAll('input:checked')].map(i => i.value);
       editing.alias = $('aliasInput').value.trim();
     }
-    saveFavs(); editing = null; renderHome();
+    save(); editing = null; renderHome();
   });
 
   // ---------- vista: buscar ----------
-  const isFav = id => favs.some(f => f.id === id);
+  const target = () => groups.find(g => g.id === $('targetGroup').value) || curGroup();
+  const inTarget = id => target().stops.some(s => s.id === id);
+  function renderTargets() {
+    $('targetGroup').innerHTML = groups.map(g => `<option value="${esc(g.id)}" ${g.id === ui.group ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
+  }
+  $('targetGroup').addEventListener('change', () => { ui.group = $('targetGroup').value; save(); renderNear(); });
+
   let lastNear = [];
   function renderNear() {
     $('nearList').innerHTML = lastNear.map(s => `
       <div class="near">
         <div><b>${esc(s.name)} <span class="muted">· nº ${esc(s.id)}</span></b>
         <span class="lines">${s.meters != null ? esc(Math.round(s.meters)) + ' m · ' : ''}Líneas: ${esc(s.lines.join(', ') || '—')}</span></div>
-        <button data-toggle="${esc(s.id)}" aria-label="${isFav(s.id) ? 'Quitar' : 'Añadir'} parada">${isFav(s.id) ? '★' : '☆'}</button>
+        <button data-toggle="${esc(s.id)}" aria-label="${inTarget(s.id) ? 'Quitar de' : 'Añadir a'} ${esc(target().name)}">${inTarget(s.id) ? '★' : '☆'}</button>
       </div>`).join('');
   }
-  function addFav(s) {
-    if (isFav(s.id)) return;
-    favs.push({ id: s.id, name: s.name, alias: '', lines: [], allLines: s.lines || [] });
-    saveFavs();
+  function addStop(s) {
+    const g = target();
+    if (g.stops.some(x => x.id === s.id)) return;
+    g.stops.push({ id: s.id, name: s.name, alias: '', lines: [], allLines: s.lines || [] });
+    save();
   }
   $('nearList').addEventListener('click', e => {
     const b = e.target.closest('[data-toggle]');
     if (!b) return;
-    const s = lastNear.find(x => x.id === b.dataset.toggle);
-    if (isFav(s.id)) favs = favs.filter(f => f.id !== s.id); else addFav(s);
-    saveFavs(); renderNear();
+    const s = lastNear.find(x => x.id === b.dataset.toggle), g = target();
+    if (inTarget(s.id)) g.stops = g.stops.filter(x => x.id !== s.id); else addStop(s);
+    save(); renderNear();
   });
 
   $('nearBtn').addEventListener('click', () => {
@@ -251,7 +327,7 @@
       try {
         msg($('searchMsg'), 'Buscando paradas…');
         lastNear = await nearby(p.coords.latitude.toFixed(6), p.coords.longitude.toFixed(6), $('radius').value);
-        msg($('searchMsg'), lastNear.length ? 'Toca ☆ para guardar las paradas que quieras.' : 'No hay paradas en ese radio. Prueba a ampliarlo.');
+        msg($('searchMsg'), lastNear.length ? `Toca ☆ para guardar paradas en «${target().name}».` : 'No hay paradas en ese radio. Prueba a ampliarlo.');
         renderNear();
       } catch (e) { msg($('searchMsg'), explain(e), true); }
     }, err => msg($('searchMsg'), 'No se pudo obtener la ubicación (' + err.message + '). Permite la ubicación para Safari o añade la parada por número.', true),
@@ -266,9 +342,9 @@
     try {
       msg($('searchMsg'), 'Comprobando parada…');
       const s = await stopDetail(id);
-      addFav(s);
+      addStop(s);
       $('stopIdInput').value = '';
-      msg($('searchMsg'), `Añadida: ${s.name} (nº ${s.id}).`);
+      msg($('searchMsg'), `Añadida a «${target().name}»: ${s.name} (nº ${s.id}).`);
       renderNear();
     } catch (e2) { msg($('searchMsg'), explain(e2), true); }
   });

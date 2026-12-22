@@ -23,16 +23,24 @@
 <main>
   <!-- Vista: mis paradas -->
   <section id="view-home" class="view">
+    <div class="groups scroll" id="groupBar" role="tablist" aria-label="Apartados"></div>
+    <div class="seg" role="group" aria-label="Modo de vista">
+      <button id="modeAll" class="on">Todos por tiempo</button>
+      <button id="modeStop">Por parada</button>
+    </div>
     <div id="homeMsg" class="msg" hidden></div>
     <div id="favList"></div>
     <div id="emptyHome" class="empty" hidden>
-      <p>Aún no tienes paradas guardadas.</p>
-      <button class="primary" data-go="search">Buscar paradas cerca</button>
+      <p>Este apartado aún no tiene paradas.</p>
+      <button class="primary" data-go="search">Buscar paradas</button>
     </div>
   </section>
 
   <!-- Vista: buscar paradas -->
   <section id="view-search" class="view" hidden>
+    <label>Añadir paradas a
+      <select id="targetGroup"></select>
+    </label>
     <button id="nearBtn" class="primary wide">📍 Paradas cerca de mí</button>
     <label class="row">Radio
       <select id="radius">
@@ -96,8 +104,23 @@
     <div id="linesBox"></div>
     <label>Nombre personalizado <input id="aliasInput" placeholder="p. ej. Casa → Metro"></label>
     <div class="row end">
-      <button value="remove" class="danger">Quitar parada</button>
+      <button value="remove" class="danger">Quitar de este apartado</button>
       <button value="ok" class="primary">Guardar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Hoja para crear / editar un apartado -->
+<dialog id="groupDialog">
+  <form method="dialog">
+    <h3 id="groupTitle">Nuevo apartado</h3>
+    <label>Nombre <input id="groupName" placeholder="p. ej. Casa, Trabajo, Gimnasio" maxlength="30"></label>
+    <div class="row end">
+      <button value="delete" id="groupDelete" class="danger">Borrar apartado</button>
+      <span class="row">
+        <button value="cancel" class="ghost">Cancelar</button>
+        <button value="ok" class="primary">Guardar</button>
+      </span>
     </div>
   </form>
 </dialog>

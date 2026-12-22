@@ -80,3 +80,20 @@ dialog h3{margin:0 0 4px}
 #linesBox input{width:auto;min-height:0;margin:0}
 details{margin:12px 0}
 summary{cursor:pointer;color:var(--muted);min-height:44px;display:flex;align-items:center}
+
+/* apartados */
+.scroll{overflow-x:auto;scrollbar-width:none}
+.scroll::-webkit-scrollbar{display:none}
+.groups{display:flex;gap:8px;padding:2px 0 10px}
+.groups button{flex:none;min-height:40px;padding:8px 16px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-weight:600;font-size:15px}
+.groups button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.groups .add{color:var(--muted);font-weight:400}
+.groups .on .pen{opacity:.8;margin-left:6px;font-weight:400}
+.seg{display:flex;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:3px;margin:0 0 12px}
+.seg button{flex:1;min-height:38px;border-radius:9px;font-size:14px;color:var(--muted)}
+.seg button.on{background:var(--brand);color:#fff;font-weight:600}
+.ghost{padding:12px 14px;min-height:44px;color:var(--muted)}
+.arr .where{grid-column:2/3;font-size:13px;color:var(--muted);margin-top:-2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arr.best{background:light-dark(#fff8d6,#2a260f)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.chip{min-height:40px;padding:8px 12px;border-radius:10px;background:var(--card);border:1px solid var(--line);font-size:14px;color:var(--muted)}
