@@ -38,6 +38,31 @@
     <p class="legend muted">🟢 llegas andando · 🟡 justo · 🔴 no llegas · <b>~</b> estimado por horario</p>
   </section>
 
+  <!-- Vista: mapa de líneas -->
+  <section id="view-map" class="view" hidden>
+    <h2>Líneas de bus cerca</h2>
+    <div class="row">
+      <select id="mFrom" aria-label="Centro de la búsqueda"></select>
+      <button id="mGo" class="primary">Buscar</button>
+    </div>
+    <div id="mAddrBox" hidden>
+      <div class="row">
+        <input id="mAddr" placeholder="Calle, número, Madrid" aria-label="Dirección" autocomplete="street-address">
+        <button type="button" id="mAddrBtn" class="primary">Ir</button>
+      </div>
+      <div id="mAddrResults"></div>
+    </div>
+    <div id="map" role="region" aria-label="Mapa de líneas"></div>
+    <div id="mapMsg" class="msg" hidden></div>
+    <div id="mLegend" class="chips"></div>
+    <div class="row end" id="mTools" hidden>
+      <span id="mCount" class="muted small"></span>
+      <button id="mClear" class="ghost">Desmarcar todas</button>
+    </div>
+    <div id="mLines"></div>
+    <p class="muted small">Mapa © OpenStreetMap · Recorridos: EMT Madrid.</p>
+  </section>
+
   <!-- Vista: buscar -->
   <section id="view-search" class="view" hidden>
     <label>Añadir paradas a
@@ -150,6 +175,7 @@
 <nav class="tabs">
   <button data-go="home" class="on">🚏<span>Inicio</span></button>
   <button data-go="route">🧭<span>Ir a…</span></button>
+  <button data-go="map">🗺️<span>Mapa</span></button>
   <button data-go="search">🔍<span>Buscar</span></button>
   <button data-go="settings">⚙️<span>Ajustes</span></button>
 </nav>

@@ -239,6 +239,31 @@ def build_metro(zpath, days):
     return stations, files
 
 
+def simplify(points, tol_m):
+    """Douglas-Peucker: quita puntos que no cambian la forma más de tol_m metros."""
+    if len(points) < 3:
+        return [[round(a, 5), round(b, 5)] for a, b in points]
+    k = math.cos(math.radians(points[0][0]))
+    xy = [(lo * 111320 * k, la * 110540) for la, lo in points]
+    keep = [False] * len(points)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(points) - 1)]
+    while stack:
+        a, b = stack.pop()
+        (x1, y1), (x2, y2) = xy[a], xy[b]
+        dx, dy = x2 - x1, y2 - y1
+        L = math.hypot(dx, dy) or 1e-9
+        far, idx = 0, -1
+        for i in range(a + 1, b):
+            d = abs(dy * (xy[i][0] - x1) - dx * (xy[i][1] - y1)) / L
+            if d > far:
+                far, idx = d, i
+        if far > tol_m:
+            keep[idx] = True
+            stack += [(a, idx), (idx, b)]
+    return [[round(points[i][0], 5), round(points[i][1], 5)] for i in range(len(points)) if keep[i]]
+
+
 # ---------------------------------------------------------------- Recorridos (para «Ir a…»)
 def emt_code(r):
     """Número de parada EMT (el que usa la API): stop_code o los dígitos finales del stop_id."""
@@ -250,7 +275,7 @@ def emt_code(r):
     return str(int(m.group(1))) if m else r["stop_id"]
 
 
-def build_patterns(zpath, kind, days, keep_stop=None):
+def build_patterns(zpath, kind, days, keep_stop=None, with_shapes=False):
     """
     Devuelve (stops, patterns):
       stops    {clave: [nombre, lat, lon]}
@@ -290,13 +315,15 @@ def build_patterns(zpath, kind, days, keep_stop=None):
               for r in rows(z, "routes.txt")}
     day = days[0]
     svc = active_services(z, day)
-    trips = {}
+    trips, shape_of = {}, {}
     for r in rows(z, "trips.txt"):
         if r["service_id"] in svc:
             trips[r["trip_id"]] = (r["route_id"], r.get("direction_id", ""), r.get("trip_headsign", ""))
+            shape_of[r["trip_id"]] = r.get("shape_id", "")
     if not trips:  # si el calendario no cubre hoy, usar todos los viajes
         for r in rows(z, "trips.txt"):
             trips[r["trip_id"]] = (r["route_id"], r.get("direction_id", ""), r.get("trip_headsign", ""))
+            shape_of[r["trip_id"]] = r.get("shape_id", "")
 
     freq_mid = {}
     for r in rows(z, "frequencies.txt") or []:
@@ -337,6 +364,7 @@ def build_patterns(zpath, kind, days, keep_stop=None):
         starts.setdefault(rd, []).append((lst[0][2], t))
 
     patterns = []
+    want_shapes = {}  # shape_id -> nombre de archivo
     for rd, vs in variants.items():
         line, color = routes.get(rd[0], ("", ""))
         # frecuencia: frequencies.txt al mediodía, o nº de salidas entre 7 y 21 h
@@ -348,12 +376,36 @@ def build_patterns(zpath, kind, days, keep_stop=None):
             h = int(14 * 3600 / n) if n else 3600
         top = sorted(vs.items(), key=lambda kv: -kv[1][0])
         best = top[0][1][0]
-        for ks, (count, ts, dest, _) in top[:4]:
+        for ks, (count, ts, dest, ref_trip) in top[:4]:
             if count < max(1, best * 0.1):
                 continue
-            patterns.append({"k": kind, "l": line, "c": color, "d": dest, "s": list(ks),
-                             "t": [x - ts[0] for x in ts], "h": max(60, h)})
-    return stops, patterns
+            pt = {"k": kind, "l": line, "c": color, "d": dest, "s": list(ks),
+                  "t": [x - ts[0] for x in ts], "h": max(60, h)}
+            sh = shape_of.get(ref_trip)
+            if with_shapes and sh:
+                if sh not in want_shapes:
+                    safe = "".join(ch if ch.isalnum() else "_" for ch in f"{line}_{len(want_shapes)}")
+                    want_shapes[sh] = safe
+                pt["sh"] = want_shapes[sh]
+            patterns.append(pt)
+
+    shapes = {}
+    if with_shapes and want_shapes:
+        pts = {}
+        for r in rows(z, "shapes.txt") or []:
+            sid = r.get("shape_id")
+            if sid in want_shapes:
+                try:
+                    pts.setdefault(sid, []).append((int(float(r["shape_pt_sequence"])), float(r["shape_pt_lat"]), float(r["shape_pt_lon"])))
+                except (KeyError, ValueError):
+                    pass
+        for sid, lst in pts.items():
+            lst.sort()
+            shapes[want_shapes[sid]] = simplify([(la, lo) for _, la, lo in lst], 6)
+        for pt in patterns:  # recorridos sin trazado: se dibujarán uniendo paradas
+            if pt.get("sh") and pt["sh"] not in shapes:
+                del pt["sh"]
+    return stops, patterns, shapes
 
 
 def main():
@@ -392,7 +444,7 @@ def main():
             stations += st
             ok.append(name)
             print(f"{name}: {len(st)} estaciones", file=sys.stderr)
-            ps, pp = build_patterns(path, sub, days, in_bbox if sub == "cer" else None)
+            ps, pp, _ = build_patterns(path, sub, days, in_bbox if sub == "cer" else None)
             all_stops.update(ps)
             all_patterns += pp
             print(f"{name}: {len(pp)} recorridos", file=sys.stderr)
@@ -408,9 +460,16 @@ def main():
     for url in EMT_URLS:
         try:
             path = download(url, os.path.join(tmp, "emt.zip"))
-            ps, pp = build_patterns(path, "emt", days)
+            ps, pp, shapes = build_patterns(path, "emt", days, with_shapes=True)
             if not pp:
                 raise ValueError("sin recorridos")
+            folder = os.path.join(OUT, "shapes", "emt")
+            os.makedirs(folder, exist_ok=True)
+            for f in os.listdir(folder):
+                os.remove(os.path.join(folder, f))
+            for name_, coords_ in shapes.items():
+                write(os.path.join(folder, name_ + ".json"), coords_)
+            print(f"EMT: {len(shapes)} trazados", file=sys.stderr)
             all_stops.update(ps)
             all_patterns += pp
             ok.append("EMT")

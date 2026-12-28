@@ -1,5 +1,5 @@
 // Cachea la "carcasa" de la app para que abra rápido. Los tiempos siempre van a la red.
-const CACHE = 'mibus-v4';
+const CACHE = 'mibus-v5';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-180.png'];
 
 self.addEventListener('install', e => {

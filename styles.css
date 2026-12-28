@@ -129,3 +129,14 @@ h2{font-size:18px;margin:20px 0 4px}
 .tag.warn{background:light-dark(#fff1d6,#3a2a0a);border-color:light-dark(#f0c36d,#6b5016)}
 .tag.go{background:light-dark(#e3f6e8,#123321);border-color:light-dark(#9fd8ae,#265f3a)}
 .tabs span{font-size:10px}
+
+/* v5: mapa de líneas */
+#map{height:52vh;min-height:300px;border-radius:16px;margin:0 0 12px;background:var(--card);z-index:0}
+.mline{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:12px;padding:8px 12px;margin:0 0 8px;min-height:52px;color:var(--ink);font-size:14px}
+.mline input{width:24px;height:24px;min-height:0;margin:0;flex:none}
+.mline .badge{flex:none}
+.mline .info{flex:1}
+.mline .info small{display:block;color:var(--muted);font-size:12px}
+.swatch{width:14px;height:14px;border-radius:4px;flex:none;border:1px solid #0003}
+.lchip{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;background:var(--card);border:2px solid;font-weight:700;font-size:14px}
+.leaflet-popup-content{font:14px/1.4 -apple-system,system-ui,sans-serif}

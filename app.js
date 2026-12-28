@@ -184,12 +184,13 @@
 
   // ================= navegación =================
   function go(view) {
-    for (const v of ['home', 'route', 'search', 'settings']) $('view-' + v).hidden = v !== view;
+    for (const v of ['home', 'route', 'map', 'search', 'settings']) $('view-' + v).hidden = v !== view;
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.go === view));
     if (view === 'home') { renderGroups(); refresh(); }
     if (view === 'search') { renderTargets(); renderNear(); }
     if (view === 'settings') showDataInfo();
     if (view === 'route') renderRouteForm();
+    if (view === 'map') openMap();
   }
   document.addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
 
@@ -767,6 +768,186 @@
       opts.map((o, i) => optHtml(R, o, i === 0)).join('') + walkRow;
   }
   $('rGo').addEventListener('click', findRoutes);
+
+
+  // ================= Mapa de líneas de bus cercanas =================
+  const PALETTE = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#00a5c8', '#f032e6', '#9a6324', '#800000', '#469990', '#000075', '#808000', '#ff6f91', '#2f4f4f'];
+  const LEAFLET = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/';
+  let leafletReady = null, map = null, centerLayer = null;
+  let mCenter = null, mDest = null, mLines = [], mOn = new Map(); // línea -> {color, layer}
+  function loadLeaflet() {
+    if (leafletReady) return leafletReady;
+    leafletReady = new Promise((res, rej) => {
+      const css = document.createElement('link');
+      css.rel = 'stylesheet'; css.href = LEAFLET + 'leaflet.min.css';
+      document.head.appendChild(css);
+      const js = document.createElement('script');
+      js.src = LEAFLET + 'leaflet.min.js';
+      js.onload = () => res(window.L);
+      js.onerror = () => { leafletReady = null; rej(new Error('No se pudo cargar el mapa (¿sin conexión?).')); };
+      document.head.appendChild(js);
+    });
+    return leafletReady;
+  }
+  function renderMapFrom() {
+    const v = $('mFrom').value;
+    $('mFrom').innerHTML = '<option value="here">📍 Mi ubicación</option>' +
+      places.filter(p => p.lat != null).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('') +
+      '<option value="addr">✏️ Otra dirección…</option>';
+    if (v) $('mFrom').value = v;
+    $('mAddrBox').hidden = $('mFrom').value !== 'addr';
+  }
+  async function openMap() {
+    renderMapFrom();
+    try {
+      const L = await loadLeaflet();
+      if (!map) {
+        map = L.map('map', { zoomControl: true, attributionControl: true }).setView([40.4168, -3.7038], 12);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+          maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+        }).addTo(map);
+        if (!mCenter) findLines();
+      }
+      setTimeout(() => map.invalidateSize(), 50);
+    } catch (e) { msg($('mapMsg'), explain(e), true); }
+  }
+  $('mFrom').addEventListener('change', () => {
+    $('mAddrBox').hidden = $('mFrom').value !== 'addr';
+    if ($('mFrom').value !== 'addr') findLines();
+  });
+  $('mGo').addEventListener('click', () => findLines());
+  async function mSearchAddr() {
+    const q = $('mAddr').value.trim();
+    if (!q) return;
+    $('mAddrResults').innerHTML = '<p class="muted small">Buscando…</p>';
+    try {
+      const list = await geocode(q);
+      $('mAddrResults').innerHTML = list.length ? list.map((a, i) => `<button type="button" class="addr" data-i="${i}">${esc(a.display_name)}</button>`).join('')
+        : '<p class="muted small">No encontrada. Prueba con calle, número y "Madrid".</p>';
+      $('mAddrResults').onclick = e => {
+        const b = e.target.closest('[data-i]');
+        if (!b) return;
+        const a = list[b.dataset.i];
+        mDest = { lat: Number(a.lat), lon: Number(a.lon), name: shortAddr(a) };
+        $('mAddrResults').innerHTML = '';
+        findLines();
+      };
+    } catch (e) { $('mAddrResults').innerHTML = `<p class="muted small">${esc(explain(e))}</p>`; }
+  }
+  $('mAddrBtn').addEventListener('click', mSearchAddr);
+  $('mAddr').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); mSearchAddr(); } });
+
+  async function findLines() {
+    try {
+      const L = await loadLeaflet();
+      const from = $('mFrom').value || 'here';
+      msg($('mapMsg'), 'Buscando líneas…');
+      let C, label;
+      if (from === 'here') { C = await getPos(0); label = 'tu ubicación'; }
+      else if (from === 'addr') { if (!mDest) { msg($('mapMsg'), 'Escribe una dirección y pulsa Ir.'); return; } C = mDest; label = mDest.name; }
+      else { C = places.find(p => p.id === from); label = C.name; }
+      mCenter = { lat: C.lat, lon: C.lon, label };
+      const R = await getRoutes();
+      // paradas EMT a menos de 2 km → líneas que pasan por ellas
+      const near = new Map();
+      R.stops.forEach((st, i) => { if (st.type === 'emt') { const d = dist(C, st); if (d <= 2000) near.set(i, d); } });
+      const byLine = {};
+      for (const p of R.patterns) {
+        if (p.k !== 'emt') continue;
+        let dmin = Infinity;
+        for (const si of p.s) { const d = near.get(si); if (d != null && d < dmin) dmin = d; }
+        if (!isFinite(dmin)) continue;
+        const g = byLine[p.l] || (byLine[p.l] = { line: p.l, dests: new Set(), patterns: [], dmin });
+        g.dests.add(p.d); g.patterns.push(p); g.dmin = Math.min(g.dmin, dmin);
+      }
+      mLines = Object.values(byLine).sort((a, b) => a.line.localeCompare(b.line, 'es', { numeric: true }));
+      // conservar las líneas marcadas que sigan en la zona
+      for (const [l, v] of mOn) if (!byLine[l]) { map.removeLayer(v.layer); mOn.delete(l); }
+      if (centerLayer) map.removeLayer(centerLayer);
+      centerLayer = L.layerGroup([
+        L.circle([C.lat, C.lon], { radius: 2000, color: '#0b3d91', weight: 1, fillOpacity: 0.04, interactive: false }),
+        L.circleMarker([C.lat, C.lon], { radius: 8, color: '#fff', weight: 3, fillColor: '#0b3d91', fillOpacity: 1 }).bindPopup(esc(label))
+      ]).addTo(map);
+      if (!mOn.size) map.fitBounds(L.latLng(C.lat, C.lon).toBounds(4200));
+      msg($('mapMsg'), mLines.length ? `${mLines.length} líneas de bus a menos de 2 km de ${label}. Marca las que quieras ver.` : 'No hay líneas EMT a menos de 2 km.');
+      renderLineList();
+      for (const l of mOn.keys()) await drawLine(l, true);
+    } catch (e) { msg($('mapMsg'), explain(e), true); }
+  }
+  function nextColor() {
+    const used = new Set([...mOn.values()].map(v => v.color));
+    return PALETTE.find(c => !used.has(c)) || PALETTE[mOn.size % PALETTE.length];
+  }
+  function renderLineList() {
+    $('mLines').innerHTML = mLines.map(g => {
+      const on = mOn.get(g.line);
+      return `<label class="mline">
+        <input type="checkbox" data-line="${esc(g.line)}" ${on ? 'checked' : ''}>
+        <span class="badge ${/^N/i.test(g.line) ? 'n' : 'emt'}"${on ? ` style="background:${on.color}"` : ''}>${esc(g.line)}</span>
+        <span class="info">${esc([...g.dests].join(' ⇄ '))}<small>parada más cercana a ${esc(Math.round(g.dmin))} m</small></span>
+        ${on ? `<span class="swatch" style="background:${on.color}"></span>` : ''}
+      </label>`;
+    }).join('');
+    $('mLegend').innerHTML = [...mOn.entries()].map(([l, v]) =>
+      `<span class="lchip" style="border-color:${v.color};color:${v.color}">${esc(l)}</span>`).join('');
+    $('mTools').hidden = !mLines.length;
+    $('mCount').textContent = mOn.size ? `${mOn.size} marcada${mOn.size > 1 ? 's' : ''}` : '';
+  }
+  const shapeCache = {};
+  async function shapeOf(p, R) {
+    if (p.sh) {
+      if (!shapeCache[p.sh]) {
+        try { const r = await fetch(`data/shapes/emt/${encodeURIComponent(p.sh)}.json`); shapeCache[p.sh] = r.ok ? await r.json() : null; }
+        catch { shapeCache[p.sh] = null; }
+      }
+      if (shapeCache[p.sh]) return shapeCache[p.sh];
+    }
+    return p.s.map(i => [R.stops[i].lat, R.stops[i].lon]); // sin trazado: une las paradas
+  }
+  async function drawLine(line, redraw) {
+    const L = await loadLeaflet(), R = await getRoutes();
+    const g = mLines.find(x => x.line === line);
+    if (!g) return;
+    const prev = mOn.get(line);
+    if (prev && redraw) map.removeLayer(prev.layer);
+    const color = prev ? prev.color : nextColor();
+    const layer = L.layerGroup();
+    const seen = new Set();
+    for (const p of g.patterns) {
+      const pts = await shapeOf(p, R);
+      L.polyline(pts, { color, weight: 5, opacity: 0.85 }).bindTooltip(`${line} → ${p.d}`, { sticky: true }).addTo(layer);
+      for (const si of p.s) {
+        if (seen.has(si)) continue;
+        seen.add(si);
+        const st = R.stops[si];
+        L.circleMarker([st.lat, st.lon], { radius: 4, color, weight: 2, fillColor: '#fff', fillOpacity: 1 })
+          .bindPopup(`<b>${esc(st.name)}</b><br>Parada nº ${esc(st.id)} · línea ${esc(line)}`).addTo(layer);
+      }
+    }
+    layer.addTo(map);
+    mOn.set(line, { color, layer });
+    renderLineList();
+  }
+  function fitSelected() {
+    const L = window.L;
+    if (!map || !L) return;
+    let b = null;
+    for (const v of mOn.values()) v.layer.eachLayer(x => { if (x.getBounds) b = b ? b.extend(x.getBounds()) : L.latLngBounds(x.getBounds().getSouthWest(), x.getBounds().getNorthEast()); });
+    if (b) map.fitBounds(b.pad(0.05));
+    else if (mCenter) map.fitBounds(L.latLng(mCenter.lat, mCenter.lon).toBounds(4200));
+  }
+  $('mLines').addEventListener('change', async e => {
+    const cb = e.target.closest('[data-line]');
+    if (!cb) return;
+    const line = cb.dataset.line;
+    if (cb.checked) await drawLine(line);
+    else { const v = mOn.get(line); if (v) map.removeLayer(v.layer); mOn.delete(line); renderLineList(); }
+    fitSelected();
+  });
+  $('mClear').addEventListener('click', () => {
+    for (const v of mOn.values()) map.removeLayer(v.layer);
+    mOn.clear(); renderLineList(); fitSelected();
+  });
 
   // ================= ajustes =================
   function labels() {
