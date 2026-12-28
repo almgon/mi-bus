@@ -8,6 +8,7 @@ Salida (carpeta data/):
   stations.json          estaciones de Cercanías y Metro de Madrid con coordenadas
   cer/<id>.json          salidas programadas de Cercanías de hoy y mañana
   metro/<id>.json        frecuencias de Metro de hoy y mañana por línea y sentido
+  routes.json            recorridos de todas las líneas (EMT, Metro, Cercanías) para «Ir a…»
   meta.json              fecha de generación
 """
 import csv, io, json, math, os, sys, urllib.request, zipfile
@@ -17,6 +18,8 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("Europe/Madrid")
 RENFE_URL = "https://ssl.renfe.com/ftransit/Fichero_CER_FOMENTO/fomento_transit.zip"
 METRO_URL = "https://crtm.maps.arcgis.com/sharing/rest/content/items/5c7f2951962540d69ffe8f640d94c246/data"
+EMT_URLS = ["https://servicios.emtmadrid.es:8443/gtfs/transitemt.zip",                                   # GTFS oficial EMT
+            "https://www.arcgis.com/sharing/rest/content/items/357e63c2904f43aeb5d8a267a64346d8/data"]   # CRTM, autobús urbano Madrid
 # Caja aproximada del núcleo de Cercanías de Madrid (incluye Guadalajara, El Escorial, Aranjuez)
 BBOX = (39.85, 41.10, -4.60, -2.95)  # lat_min, lat_max, lon_min, lon_max
 
@@ -236,12 +239,145 @@ def build_metro(zpath, days):
     return stations, files
 
 
+# ---------------------------------------------------------------- Recorridos (para «Ir a…»)
+def emt_code(r):
+    """Número de parada EMT (el que usa la API): stop_code o los dígitos finales del stop_id."""
+    import re
+    code = r.get("stop_code", "")
+    if code.isdigit():
+        return str(int(code))
+    m = re.search(r"(\d+)$", r["stop_id"])
+    return str(int(m.group(1))) if m else r["stop_id"]
+
+
+def build_patterns(zpath, kind, days, keep_stop=None):
+    """
+    Devuelve (stops, patterns):
+      stops    {clave: [nombre, lat, lon]}
+      patterns [{k, l, c, d, s:[claves], t:[segundos desde la 1ª parada], h:frecuencia_s}]
+    Una línea puede tener varios recorridos (variantes); se guardan los más habituales.
+    """
+    z = zipfile.ZipFile(zpath)
+    srows = {r["stop_id"]: r for r in rows(z, "stops.txt")}
+
+    def key(sid):
+        r = srows.get(sid, {})
+        if kind == "metro":
+            return "metro:" + (r.get("parent_station") or sid)
+        if kind == "emt":
+            return "emt:" + emt_code(r) if r else None
+        return "cer:" + sid
+
+    stops = {}
+
+    def add_stop(sid):
+        k = key(sid)
+        if not k or k in stops:
+            return k
+        r = srows.get(sid, {})
+        if kind == "metro" and r.get("parent_station") in srows:
+            r = srows[r["parent_station"]]
+        try:
+            lat, lon = float(r["stop_lat"]), float(r["stop_lon"])
+        except (KeyError, ValueError):
+            return None
+        if keep_stop and not keep_stop(lat, lon):
+            return None
+        stops[k] = [r.get("stop_name", ""), round(lat, 6), round(lon, 6)]
+        return k
+
+    routes = {r["route_id"]: (r.get("route_short_name") or r.get("route_long_name", ""), r.get("route_color", ""))
+              for r in rows(z, "routes.txt")}
+    day = days[0]
+    svc = active_services(z, day)
+    trips = {}
+    for r in rows(z, "trips.txt"):
+        if r["service_id"] in svc:
+            trips[r["trip_id"]] = (r["route_id"], r.get("direction_id", ""), r.get("trip_headsign", ""))
+    if not trips:  # si el calendario no cubre hoy, usar todos los viajes
+        for r in rows(z, "trips.txt"):
+            trips[r["trip_id"]] = (r["route_id"], r.get("direction_id", ""), r.get("trip_headsign", ""))
+
+    freq_mid = {}
+    for r in rows(z, "frequencies.txt") or []:
+        if r["trip_id"] in trips and secs(r["start_time"]) <= 12 * 3600 < secs(r["end_time"]):
+            freq_mid[r["trip_id"]] = int(r["headway_secs"])
+
+    seqs = {}
+    for r in rows(z, "stop_times.txt"):
+        t = r["trip_id"]
+        if t in trips:
+            tm = r.get("departure_time") or r.get("arrival_time")
+            if tm:
+                seqs.setdefault(t, []).append((int(r.get("stop_sequence") or 0), r["stop_id"], secs(tm)))
+
+    variants = {}   # (route, dir) -> {tuple(keys): [count, times, dest, start_times]}
+    starts = {}     # (route, dir) -> [salidas], para estimar la frecuencia
+    for t, lst in seqs.items():
+        lst.sort()
+        route_id, direction, head = trips[t]
+        ks, ts = [], []
+        for _, sid, s in lst:
+            k = add_stop(sid)
+            if k and (not ks or ks[-1] != k):
+                ks.append(k)
+                ts.append(s)
+        if len(ks) < 2:
+            continue
+        rd = (route_id, direction or head)
+        last_name = srows.get(lst[-1][1], {}).get("stop_name", "")
+        if kind == "metro":
+            pr = srows.get(lst[-1][1], {}).get("parent_station")
+            last_name = srows.get(pr, {}).get("stop_name", last_name) if pr else last_name
+        v = variants.setdefault(rd, {}).setdefault(tuple(ks), [0, None, head or last_name, t])
+        v[0] += 1
+        if v[1] is None or abs(ts[0] - 12 * 3600) < abs(v[1][0] - 12 * 3600):   # viaje de referencia: cerca del mediodía
+            v[1] = ts
+            v[3] = t
+        starts.setdefault(rd, []).append((lst[0][2], t))
+
+    patterns = []
+    for rd, vs in variants.items():
+        line, color = routes.get(rd[0], ("", ""))
+        # frecuencia: frequencies.txt al mediodía, o nº de salidas entre 7 y 21 h
+        hs = [freq_mid[t] for _, t in starts[rd] if t in freq_mid]
+        if hs:
+            h = min(hs)
+        else:
+            n = sum(1 for s, _ in starts[rd] if 7 * 3600 <= s <= 21 * 3600)
+            h = int(14 * 3600 / n) if n else 3600
+        top = sorted(vs.items(), key=lambda kv: -kv[1][0])
+        best = top[0][1][0]
+        for ks, (count, ts, dest, _) in top[:4]:
+            if count < max(1, best * 0.1):
+                continue
+            patterns.append({"k": kind, "l": line, "c": color, "d": dest, "s": list(ks),
+                             "t": [x - ts[0] for x in ts], "h": max(60, h)})
+    return stops, patterns
+
+
 def main():
     today = datetime.now(TZ).date()
     days = [datetime(today.year, today.month, today.day) + timedelta(days=i) for i in (0, 1)]
     tmp = os.environ.get("TMPDIR", "/tmp")
-    stations = []
-    ok = []
+    stations, ok = [], []
+    all_stops, all_patterns = {}, []
+    prev_routes = {}
+    try:
+        prev_routes = json.load(open(os.path.join(OUT, "routes.json"), encoding="utf-8"))
+    except Exception:
+        pass
+
+    def keep_previous(kind):
+        """Si una fuente falla, conserva lo que había del día anterior."""
+        prev_keys = [x[0] for x in prev_routes.get("stops", [])]
+        for k, name, lat, lon in prev_routes.get("stops", []):
+            if k.startswith(kind + ":"):
+                all_stops.setdefault(k, [name, lat, lon])
+        for pt in prev_routes.get("patterns", []):
+            if pt["k"] == kind:
+                all_patterns.append({**pt, "s": [prev_keys[i] for i in pt["s"]]})
+
     for name, url, fn, sub in (("Cercanías", RENFE_URL, build_cercanias, "cer"),
                                ("Metro", METRO_URL, build_metro, "metro")):
         try:
@@ -256,14 +392,49 @@ def main():
             stations += st
             ok.append(name)
             print(f"{name}: {len(st)} estaciones", file=sys.stderr)
-        except Exception as e:  # si una fuente falla, se mantiene la del día anterior
+            ps, pp = build_patterns(path, sub, days, in_bbox if sub == "cer" else None)
+            all_stops.update(ps)
+            all_patterns += pp
+            print(f"{name}: {len(pp)} recorridos", file=sys.stderr)
+        except Exception as e:
             print(f"AVISO {name}: {e}", file=sys.stderr)
             prev = os.path.join(OUT, "stations.json")
             if os.path.exists(prev):
                 stations += [s for s in json.load(open(prev, encoding="utf-8")) if s["type"] == sub]
+            keep_previous(sub)
+
+    # Recorridos de la EMT (solo para «Ir a…»; los tiempos de espera siguen viniendo de la API en tiempo real)
+    emt_done = False
+    for url in EMT_URLS:
+        try:
+            path = download(url, os.path.join(tmp, "emt.zip"))
+            ps, pp = build_patterns(path, "emt", days)
+            if not pp:
+                raise ValueError("sin recorridos")
+            all_stops.update(ps)
+            all_patterns += pp
+            ok.append("EMT")
+            emt_done = True
+            print(f"EMT: {len(pp)} recorridos ({url})", file=sys.stderr)
+            break
+        except Exception as e:
+            print(f"AVISO EMT ({url}): {e}", file=sys.stderr)
+            try:
+                os.remove(os.path.join(tmp, "emt.zip"))
+            except OSError:
+                pass
+    if not emt_done:
+        keep_previous("emt")
+
     if not stations:
         sys.exit("No se generaron datos")
     write(os.path.join(OUT, "stations.json"), stations)
+    # formato compacto: paradas por índice
+    keys = sorted(all_stops)
+    idx = {k: i for i, k in enumerate(keys)}
+    write(os.path.join(OUT, "routes.json"), {
+        "stops": [[k] + all_stops[k] for k in keys],
+        "patterns": [{**pt, "s": [idx[k] for k in pt["s"]]} for pt in all_patterns if all(k in idx for k in pt["s"])]})
     write(os.path.join(OUT, "meta.json"), {"generated": datetime.now(timezone.utc).isoformat(), "ok": ok})
 
 

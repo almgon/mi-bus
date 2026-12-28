@@ -113,3 +113,19 @@ summary{cursor:pointer;color:var(--muted);min-height:44px;display:flex;align-ite
 .addr{display:block;width:100%;text-align:left;padding:10px 12px;margin:0 0 6px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:14px;min-height:44px}
 #stationSearch{margin:0 0 12px}
 h2{font-size:18px;margin:20px 0 4px}
+
+/* v4: Ir a… */
+.opt{background:var(--card);border-radius:16px;margin:0 0 12px;padding:12px 14px;box-shadow:0 1px 2px #0002}
+.opt.best{outline:2px solid var(--accent)}
+.opt .head{display:flex;align-items:center;gap:10px}
+.opt .head .dest{flex:1;font-weight:600}
+.opt .tot{text-align:right;white-space:nowrap}
+.opt .tot b{font-size:24px;font-variant-numeric:tabular-nums}
+.opt ol{margin:10px 0 6px;padding:0;list-style:none;font-size:14px}
+.opt li{padding:3px 0 3px 26px;position:relative}
+.opt li::before{content:attr(data-i);position:absolute;left:0}
+.tags{display:flex;flex-wrap:wrap;gap:6px;font-size:13px}
+.tag{padding:3px 8px;border-radius:8px;background:var(--bg);border:1px solid var(--line)}
+.tag.warn{background:light-dark(#fff1d6,#3a2a0a);border-color:light-dark(#f0c36d,#6b5016)}
+.tag.go{background:light-dark(#e3f6e8,#123321);border-color:light-dark(#9fd8ae,#265f3a)}
+.tabs span{font-size:10px}

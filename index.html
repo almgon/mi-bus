@@ -62,6 +62,33 @@
     <div id="nearList"></div>
   </section>
 
+  <!-- Vista: ir a… (rutas sin transbordo) -->
+  <section id="view-route" class="view" hidden>
+    <h2>¿Cómo voy a…?</h2>
+    <p class="muted small">Opciones con un solo bus, metro o cercanías, andando lo necesario. Sin transbordos.</p>
+    <div id="recentTrips" class="chips"></div>
+    <label>Desde <select id="rFrom"></select></label>
+    <label>Hasta <select id="rTo"></select></label>
+    <div id="rAddrBox" hidden>
+      <div class="row">
+        <input id="rAddr" placeholder="Calle, número, Madrid" aria-label="Dirección de destino" autocomplete="street-address">
+        <button type="button" id="rAddrBtn" class="primary">Buscar</button>
+      </div>
+      <div id="rAddrResults"></div>
+      <p id="rAddrChosen" class="muted small"></p>
+    </div>
+    <label>Andar como máximo (en total)
+      <select id="rWalk">
+        <option value="20">20 min</option>
+        <option value="30" selected>30 min</option>
+        <option value="45">45 min</option>
+      </select>
+    </label>
+    <button id="rGo" class="primary wide">Buscar rutas</button>
+    <div id="routeMsg" class="msg" hidden></div>
+    <div id="routeList"></div>
+  </section>
+
   <!-- Vista: ajustes -->
   <section id="view-settings" class="view" hidden>
     <h2>Acceso a la API de la EMT</h2>
@@ -122,6 +149,7 @@
 
 <nav class="tabs">
   <button data-go="home" class="on">🚏<span>Inicio</span></button>
+  <button data-go="route">🧭<span>Ir a…</span></button>
   <button data-go="search">🔍<span>Buscar</span></button>
   <button data-go="settings">⚙️<span>Ajustes</span></button>
 </nav>

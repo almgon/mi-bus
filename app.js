@@ -9,7 +9,7 @@
     get(k, d) { try { const v = localStorage.getItem('mibus.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem('mibus.' + k, JSON.stringify(v)); } catch {} }
   };
-  const DEF = { mode: 'user', c1: '', c2: '', apiBase: '', interval: 30, pace: 5, autoPlace: true, proxy: '', hereMax: 6 };
+  const DEF = { mode: 'user', c1: '', c2: '', apiBase: '', interval: 30, pace: 5, autoPlace: true, proxy: '', hereMax: 6, maxWalk: 30 };
   let cfg = { ...DEF, ...store.get('cfg', {}) };
   const uid = () => 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
@@ -184,11 +184,12 @@
 
   // ================= navegación =================
   function go(view) {
-    for (const v of ['home', 'search', 'settings']) $('view-' + v).hidden = v !== view;
+    for (const v of ['home', 'route', 'search', 'settings']) $('view-' + v).hidden = v !== view;
     document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.go === view));
     if (view === 'home') { renderGroups(); refresh(); }
     if (view === 'search') { renderTargets(); renderNear(); }
     if (view === 'settings') showDataInfo();
+    if (view === 'route') renderRouteForm();
   }
   document.addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
 
@@ -229,21 +230,26 @@
     showPlaceLoc();
     $('groupDialog').showModal();
   }
+  async function geocode(q) {
+    const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=es&viewbox=-4.1,40.75,-3.3,40.2&q=' + encodeURIComponent(q);
+    const r = await fetch(url, { headers: { 'Accept-Language': 'es' } });
+    if (!r.ok) throw new Error('El buscador de direcciones no responde (' + r.status + ')');
+    return r.json();
+  }
+  const shortAddr = a => a.display_name.split(',').slice(0, 3).join(',');
   async function searchAddress() {
     const q = $('addrInput').value.trim();
     if (!q) return;
     $('addrResults').innerHTML = '<p class="muted small">Buscando…</p>';
     try {
-      const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&countrycodes=es&viewbox=-4.1,40.75,-3.3,40.2&q=' + encodeURIComponent(q);
-      const r = await fetch(url, { headers: { 'Accept-Language': 'es' } });
-      const list = await r.json();
+      const list = await geocode(q);
       $('addrResults').innerHTML = list.length ? list.map((a, i) =>
         `<button type="button" class="addr" data-i="${i}">${esc(a.display_name)}</button>`).join('') : '<p class="muted small">No encontrada. Prueba con calle, número y "Madrid".</p>';
       $('addrResults').onclick = e => {
         const b = e.target.closest('[data-i]');
         if (!b) return;
         const a = list[b.dataset.i];
-        placeDraft = { lat: Number(a.lat), lon: Number(a.lon), addr: a.display_name.split(',').slice(0, 3).join(',') };
+        placeDraft = { lat: Number(a.lat), lon: Number(a.lon), addr: shortAddr(a) };
         $('addrResults').innerHTML = '';
         showPlaceLoc();
       };
@@ -563,6 +569,205 @@
     renderNear();
   });
 
+
+  // ================= «Ir a…»: rutas de un solo vehículo =================
+  let routes = null;
+  async function getRoutes() {
+    if (routes) return routes;
+    const r = await fetch('data/routes.json', { cache: 'no-cache' });
+    if (!r.ok) throw new Error('Aún no hay recorridos de líneas. Ejecuta la actualización de datos en GitHub (ver README).');
+    const j = await r.json();
+    const stops = j.stops.map(([key, name, lat, lon]) => {
+      const i = key.indexOf(':');
+      return { key, type: key.slice(0, i), id: key.slice(i + 1), name, lat, lon };
+    });
+    routes = { stops, patterns: j.patterns };
+    return routes;
+  }
+
+  // Busca la mejor combinación subida/bajada en cada línea
+  function planTrips(R, O, D, maxWalk) {
+    const reach = maxWalk * cfg.pace * 1000 / 60 / 1.3; // metros en línea recta que se pueden andar
+    const wO = new Float64Array(R.stops.length).fill(Infinity), wD = new Float64Array(R.stops.length).fill(Infinity);
+    R.stops.forEach((s, i) => {
+      const a = dist(O, s), b = dist(s, D);
+      if (a <= reach) wO[i] = walkMin(a);
+      if (b <= reach) wD[i] = walkMin(b);
+    });
+    const best = {};
+    for (const p of R.patterns) {
+      const n = p.s.length;
+      for (let i = 0; i < n - 1; i++) {
+        const w1 = wO[p.s[i]];
+        if (!isFinite(w1)) continue;
+        for (let j = i + 1; j < n; j++) {
+          const w2 = wD[p.s[j]];
+          if (!isFinite(w2) || w1 + w2 > maxWalk) continue;
+          const ride = (p.t[j] - p.t[i]) / 60;
+          const total = w1 + p.h / 120 + ride + w2; // espera media = media frecuencia
+          const k = p.k + '|' + p.l + '|' + p.d;
+          if (!best[k] || total < best[k].total) best[k] = { p, i, j, w1, w2, ride, total, est: true, stopsCount: j - i };
+        }
+      }
+    }
+    return Object.values(best).sort((a, b) => a.total - b.total);
+  }
+
+  // Ajusta las mejores opciones con la espera real (EMT, Cercanías) o la frecuencia (Metro)
+  async function liveAdjust(R, opt) {
+    const board = R.stops[opt.p.s[opt.i]];
+    try {
+      let list = null;
+      if (board.type === 'emt' && cfg.c1) list = (await emtArrivals(board.id)).list.filter(a => a.line === opt.p.l);
+      else if (board.type === 'cer') {
+        const all = (await cerArrivals(board.id)).list.filter(a => a.line === opt.p.l);
+        list = all.filter(a => a.dest === opt.p.d);
+        if (!list.length) list = null; // destino con otro nombre: nos quedamos con la estimación
+        else opt.rt = list[0].rt;
+      } else if (board.type === 'metro') {
+        const m = (await metroArrivals(board.id)).list.find(a => a.line === opt.p.l && a.dest === opt.p.d);
+        if (m) { opt.metroHead = m.head; opt.metroFirst = m.first ? m.secs : null; }
+      }
+      if (list) {
+        const dep = list.map(a => a.secs).filter(x => x < 999999 && x / 60 >= opt.w1).sort((a, b) => a - b)[0];
+        if (dep != null) {
+          opt.est = false;
+          opt.depMin = dep / 60;
+          opt.leaveIn = Math.max(0, Math.floor(dep / 60 - opt.w1));
+          opt.total = opt.depMin + opt.ride + opt.w2;
+        } else if (board.type === 'emt') { opt.noLive = true; }
+      } else if (board.type === 'metro') {
+        const head = opt.metroHead || opt.p.h;
+        const wait = opt.metroFirst != null ? Math.max(0, opt.metroFirst / 60 - opt.w1) : head / 120;
+        opt.total = opt.w1 + wait + opt.ride + opt.w2;
+      }
+    } catch (e) { opt.err = explain(e); }
+    return opt;
+  }
+
+  const hm = mins => { const d = new Date(Date.now() + mins * 60000); return d.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }); };
+  const dur = m => { m = Math.round(m); return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}` : `${m} min`; };
+  const VERB = { emt: 'bus', metro: 'metro', cer: 'tren' };
+
+  function optHtml(R, o, best) {
+    const p = o.p, board = R.stops[p.s[o.i]], alight = R.stops[p.s[o.j]];
+    const color = p.c ? '#' + p.c.replace('#', '') : '';
+    const cls = p.k === 'emt' ? (/^N/i.test(p.l) ? 'n' : 'emt') : p.k;
+    const tags = [];
+    if (p.k === 'cer') tags.push('<span class="tag warn">⚠️ Cercanías: necesitas billete de Renfe aparte</span>');
+    else tags.push('<span class="tag">🎫 1 viaje</span>');
+    if (!o.est && o.leaveIn != null) tags.push(`<span class="tag go">${o.leaveIn <= 0 ? '🏃 sal ya' : `🚪 sal en ${o.leaveIn} min`}</span>`);
+    else if (p.k === 'metro') tags.push(`<span class="tag">~ cada ${Math.round((o.metroHead || p.h) / 60)} min (estimado)</span>`);
+    else if (o.noLive) tags.push('<span class="tag">sin buses a tiempo ahora: estimado por frecuencia</span>');
+    else tags.push(`<span class="tag">~ espera estimada (cada ${Math.round(p.h / 60)} min)</span>`);
+    if (p.k === 'cer' && !o.est) tags.push(`<span class="tag">${o.rt ? 'con retrasos en tiempo real' : 'horario programado'}</span>`);
+    return `<article class="opt${best ? ' best' : ''}">
+      <div class="head">
+        <span class="badge ${cls}"${color ? ` style="background:${esc(color)}"` : ''}>${p.k === 'metro' ? 'L' : ''}${esc(p.l)}</span>
+        <span class="dest">${KIND[p.k]} dirección ${esc(p.d)}</span>
+        <span class="tot"><b>${o.est ? '~' : ''}${esc(dur(o.total))}</b><br><span class="next">llegas ~${esc(hm(o.total))}</span></span>
+      </div>
+      <ol>
+        <li data-i="🚶">Anda ${esc(o.w1)} min hasta <b>${esc(board.name)}</b>${board.type === 'emt' ? ` (nº ${esc(board.id)})` : ''}</li>
+        <li data-i="${KIND[p.k]}">${esc(VERB[p.k])} ${esc(o.stopsCount)} parada${o.stopsCount > 1 ? 's' : ''} · ${esc(Math.round(o.ride))} min · bájate en <b>${esc(alight.name)}</b></li>
+        <li data-i="🏁">Anda ${esc(o.w2)} min hasta el destino</li>
+      </ol>
+      <div class="tags">${tags.join('')}</div>
+    </article>`;
+  }
+
+  // ---------- formulario ----------
+  let rDest = null; // {lat, lon, name} cuando se elige «Otra dirección»
+  let recent = store.get('trips', []);
+  function placeOpts(withHere) {
+    return (withHere ? '<option value="here">📍 Aquí (mi ubicación)</option>' : '') +
+      places.filter(p => p.lat != null).map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  }
+  function renderRouteForm() {
+    const f = $('rFrom').value, t = $('rTo').value;
+    $('rFrom').innerHTML = placeOpts(true);
+    $('rTo').innerHTML = placeOpts(false) + '<option value="addr">✏️ Otra dirección…</option>';
+    if (f) $('rFrom').value = f;
+    if (t) $('rTo').value = t;
+    $('rAddrBox').hidden = $('rTo').value !== 'addr';
+    $('rWalk').value = String(cfg.maxWalk || 30);
+    const names = id => id === 'here' ? 'Aquí' : (places.find(p => p.id === id)?.name || null);
+    recent = recent.filter(x => names(x.from) && (x.to === 'addr' ? x.dest : names(x.to)));
+    $('recentTrips').innerHTML = recent.map((x, i) =>
+      `<button class="chip" data-trip="${i}">${esc(names(x.from))} → ${esc(x.to === 'addr' ? x.dest.name : names(x.to))}</button>`).join('');
+    if (!places.some(p => p.lat != null)) msg($('routeMsg'), 'Consejo: pon dirección a tus lugares (Inicio › toca el lugar › ✎) para elegirlos aquí.');
+  }
+  $('rTo').addEventListener('change', () => { $('rAddrBox').hidden = $('rTo').value !== 'addr'; });
+  $('rWalk').addEventListener('change', () => { cfg.maxWalk = Number($('rWalk').value); store.set('cfg', cfg); });
+  async function rSearchAddr() {
+    const q = $('rAddr').value.trim();
+    if (!q) return;
+    $('rAddrResults').innerHTML = '<p class="muted small">Buscando…</p>';
+    try {
+      const list = await geocode(q);
+      $('rAddrResults').innerHTML = list.length ? list.map((a, i) => `<button type="button" class="addr" data-i="${i}">${esc(a.display_name)}</button>`).join('')
+        : '<p class="muted small">No encontrada. Prueba con calle, número y "Madrid".</p>';
+      $('rAddrResults').onclick = e => {
+        const b = e.target.closest('[data-i]');
+        if (!b) return;
+        const a = list[b.dataset.i];
+        rDest = { lat: Number(a.lat), lon: Number(a.lon), name: shortAddr(a) };
+        $('rAddrResults').innerHTML = '';
+        $('rAddrChosen').textContent = '✓ ' + rDest.name;
+      };
+    } catch (e) { $('rAddrResults').innerHTML = `<p class="muted small">${esc(explain(e))}</p>`; }
+  }
+  $('rAddrBtn').addEventListener('click', rSearchAddr);
+  $('rAddr').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); rSearchAddr(); } });
+  $('recentTrips').addEventListener('click', e => {
+    const b = e.target.closest('[data-trip]');
+    if (!b) return;
+    const x = recent[b.dataset.trip];
+    $('rFrom').value = x.from; $('rTo').value = x.to;
+    if (x.to === 'addr') { rDest = x.dest; $('rAddrChosen').textContent = '✓ ' + x.dest.name; }
+    $('rAddrBox').hidden = x.to !== 'addr';
+    findRoutes();
+  });
+
+  async function findRoutes() {
+    msg($('routeMsg'), 'Calculando…');
+    $('routeList').innerHTML = '';
+    try {
+      const from = $('rFrom').value, to = $('rTo').value, maxWalk = Number($('rWalk').value);
+      let O, D, dName;
+      if (from === 'here') O = await getPos(); else O = places.find(p => p.id === from);
+      if (to === 'addr') { if (!rDest) throw new Error('Busca y elige una dirección de destino.'); D = rDest; dName = rDest.name; }
+      else { D = places.find(p => p.id === to); dName = D?.name; }
+      if (!O || !D) throw new Error('Elige origen y destino.');
+      const direct = dist(O, D);
+      if (direct < 150) throw new Error('Origen y destino están prácticamente en el mismo sitio.');
+      const R = await getRoutes();
+      const walkAll = walkMin(direct);
+      let opts = planTrips(R, O, D, maxWalk).filter(o => o.total < walkAll).slice(0, 8);
+      msg($('routeMsg'), opts.length ? 'Consultando tiempos de espera…' : '');
+      renderRoutes(R, opts, walkAll, dName, maxWalk);
+      await Promise.all(opts.map(o => liveAdjust(R, o)));
+      opts = opts.filter(o => o.total < walkAll).sort((a, b) => a.total - b.total).slice(0, 6);
+      renderRoutes(R, opts, walkAll, dName, maxWalk);
+      msg($('routeMsg'), '');
+      // guardar en recientes
+      const key = { from, to, dest: to === 'addr' ? rDest : null };
+      recent = [key, ...recent.filter(x => !(x.from === from && x.to === to && (to !== 'addr' || x.dest?.name === rDest?.name)))].slice(0, 5);
+      store.set('trips', recent);
+      renderRouteForm();
+    } catch (e) { msg($('routeMsg'), explain(e), true); }
+  }
+  function renderRoutes(R, opts, walkAll, dName, maxWalk) {
+    const walkRow = `<article class="opt"><div class="head"><span class="badge" style="background:#666">🚶</span>
+      <span class="dest">Andando todo el camino</span>
+      <span class="tot"><b>${esc(dur(walkAll))}</b><br><span class="next">llegas ~${esc(hm(walkAll))}</span></span></div>
+      <div class="tags"><span class="tag">gratis</span></div></article>`;
+    $('routeList').innerHTML = (opts.length ? `<p class="muted small">A ${esc(dName)} sin transbordos, andando ${esc(maxWalk)} min como máximo:</p>`
+      : `<div class="msg">No hay ninguna línea directa andando ${esc(maxWalk)} min como máximo. Prueba a subir el límite.</div>`) +
+      opts.map((o, i) => optHtml(R, o, i === 0)).join('') + walkRow;
+  }
+  $('rGo').addEventListener('click', findRoutes);
+
   // ================= ajustes =================
   function labels() {
     const client = $('authMode').value === 'client';
@@ -587,7 +792,7 @@
     cfg = {
       mode: $('authMode').value, c1: $('cred1').value.trim(), c2: $('cred2').value, apiBase: $('apiBase').value.trim(),
       interval: Number($('interval').value), pace: Number($('pace').value), autoPlace: $('autoPlace').checked,
-      proxy: $('proxy').value.trim(), hereMax: Number($('hereMax').value)
+      proxy: $('proxy').value.trim(), hereMax: Number($('hereMax').value), maxWalk: cfg.maxWalk
     };
     store.set('cfg', cfg); schedule(); hereCache.at = 0; delays.at = 0;
     if (oldCreds !== cfg.c1 + cfg.c2 + cfg.apiBase) { token = null; store.set('token', null); }
