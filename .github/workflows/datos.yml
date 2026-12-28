@@ -1,0 +1,27 @@
+name: Actualizar horarios Cercanías y Metro
+
+on:
+  schedule:
+    - cron: "17 2 * * *"   # cada noche (hora UTC)
+  workflow_dispatch:        # botón "Run workflow" para lanzarlo a mano
+
+permissions:
+  contents: write
+
+jobs:
+  datos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Generar datos
+        run: python scripts/build_data.py data
+      - name: Guardar cambios
+        run: |
+          git config user.name "datos-bot"
+          git config user.email "datos-bot@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet || git commit -m "Horarios $(date -u +%F)"
+          git push
