@@ -97,3 +97,19 @@ summary{cursor:pointer;color:var(--muted);min-height:44px;display:flex;align-ite
 .arr.best{background:light-dark(#fff8d6,#2a260f)}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
 .chip{min-height:40px;padding:8px 12px;border-radius:10px;background:var(--card);border:1px solid var(--line);font-size:14px;color:var(--muted)}
+
+/* v3: lugares, andando, Metro y Cercanías */
+.origin{font-size:13px;margin:-4px 0 10px}
+.legend{font-size:12px;text-align:center;margin:4px 0 16px}
+.small{font-size:13px}
+.badge.emt{background:var(--brand)}
+.badge.cer{background:#d8001a}
+.badge.metro{background:#2a5db0}
+.min.est{color:var(--muted)}
+.arr.dim{opacity:.55}
+.arr .where{grid-column:2/4}
+.check{display:flex;gap:10px;align-items:center;color:var(--ink)}
+.check input{width:22px;min-height:22px;margin:0}
+.addr{display:block;width:100%;text-align:left;padding:10px 12px;margin:0 0 6px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:14px;min-height:44px}
+#stationSearch{margin:0 0 12px}
+h2{font-size:18px;margin:20px 0 4px}

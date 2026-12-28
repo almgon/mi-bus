@@ -21,9 +21,10 @@
 </header>
 
 <main>
-  <!-- Vista: mis paradas -->
+  <!-- Vista: inicio -->
   <section id="view-home" class="view">
-    <div class="groups scroll" id="groupBar" role="tablist" aria-label="Apartados"></div>
+    <div class="groups scroll" id="groupBar" role="tablist" aria-label="Lugares"></div>
+    <p id="originLine" class="origin muted"></p>
     <div class="seg" role="group" aria-label="Modo de vista">
       <button id="modeAll" class="on">Todos por tiempo</button>
       <button id="modeStop">Por parada</button>
@@ -31,29 +32,32 @@
     <div id="homeMsg" class="msg" hidden></div>
     <div id="favList"></div>
     <div id="emptyHome" class="empty" hidden>
-      <p>Este apartado aún no tiene paradas.</p>
+      <p>Este lugar aún no tiene paradas.</p>
       <button class="primary" data-go="search">Buscar paradas</button>
     </div>
+    <p class="legend muted">🟢 llegas andando · 🟡 justo · 🔴 no llegas · <b>~</b> estimado por horario</p>
   </section>
 
-  <!-- Vista: buscar paradas -->
+  <!-- Vista: buscar -->
   <section id="view-search" class="view" hidden>
     <label>Añadir paradas a
       <select id="targetGroup"></select>
     </label>
-    <button id="nearBtn" class="primary wide">📍 Paradas cerca de mí</button>
+    <button id="nearBtn" class="primary wide">📍 Paradas y estaciones cerca de mí</button>
     <label class="row">Radio
       <select id="radius">
         <option value="200">200 m</option>
-        <option value="350" selected>350 m</option>
-        <option value="500">500 m</option>
+        <option value="350">350 m</option>
+        <option value="500" selected>500 m</option>
         <option value="800">800 m</option>
+        <option value="1200">1,2 km</option>
       </select>
     </label>
     <form id="byIdForm" class="row">
-      <input id="stopIdInput" inputmode="numeric" pattern="[0-9]*" placeholder="Nº de parada (p. ej. 4281)" aria-label="Número de parada">
+      <input id="stopIdInput" inputmode="numeric" pattern="[0-9]*" placeholder="Nº de parada EMT (p. ej. 4281)" aria-label="Número de parada EMT">
       <button class="primary">Añadir</button>
     </form>
+    <input id="stationSearch" placeholder="Estación de Metro o Cercanías por nombre" aria-label="Buscar estación por nombre" autocomplete="off">
     <div id="searchMsg" class="msg" hidden></div>
     <div id="nearList"></div>
   </section>
@@ -71,10 +75,34 @@
       </label>
       <label><span id="lbl1">Email</span><input id="cred1" autocomplete="username" autocapitalize="off"></label>
       <label><span id="lbl2">Contraseña</span><input id="cred2" type="password" autocomplete="current-password"></label>
+
+      <h2>Andando</h2>
+      <label>Tu ritmo
+        <select id="pace">
+          <option value="4">Tranquilo (4 km/h)</option>
+          <option value="5" selected>Normal (5 km/h)</option>
+          <option value="6">Con prisa (6 km/h)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="autoPlace" checked> Al abrir, mostrar el lugar guardado donde estoy (si estoy a menos de 200 m)</label>
+
+      <h2>Cercanías en tiempo real</h2>
+      <label>URL de tu proxy (Cloudflare Worker)
+        <input id="proxy" autocapitalize="off" placeholder="https://mi-bus.TU-USUARIO.workers.dev">
+      </label>
+      <p class="muted small">Sin proxy, Cercanías muestra el horario programado (sin retrasos).</p>
+
       <details>
         <summary>Avanzado</summary>
-        <label>URL base de la API (o de tu proxy)
+        <label>URL base de la API EMT (o tu proxy, si la EMT bloquea el navegador)
           <input id="apiBase" autocapitalize="off" placeholder="https://openapi.emtmadrid.es">
+        </label>
+        <label>Paradas que ver en «Aquí»
+          <select id="hereMax">
+            <option value="4">4</option>
+            <option value="6" selected>6</option>
+            <option value="10">10</option>
+          </select>
         </label>
         <label>Actualizar cada
           <select id="interval">
@@ -87,11 +115,13 @@
       <button class="primary wide">Guardar y probar</button>
     </form>
     <div id="settingsMsg" class="msg" hidden></div>
+    <p id="dataInfo" class="muted small"></p>
+    <p class="muted small">Datos: EMT MobilityLabs · Renfe Data (CC-BY-4.0) · Powered by CRTM (www.crtm.es) · Direcciones © OpenStreetMap.</p>
   </section>
 </main>
 
 <nav class="tabs">
-  <button data-go="home" class="on">🚏<span>Mis paradas</span></button>
+  <button data-go="home" class="on">🚏<span>Inicio</span></button>
   <button data-go="search">🔍<span>Buscar</span></button>
   <button data-go="settings">⚙️<span>Ajustes</span></button>
 </nav>
@@ -102,23 +132,31 @@
     <h3 id="linesTitle"></h3>
     <p class="muted">Marca las líneas que quieres ver. Sin marcar ninguna se ven todas.</p>
     <div id="linesBox"></div>
-    <label>Nombre personalizado <input id="aliasInput" placeholder="p. ej. Casa → Metro"></label>
+    <label>Nombre personalizado <input id="aliasInput" placeholder="p. ej. Parada del gimnasio"></label>
     <div class="row end">
-      <button value="remove" class="danger">Quitar de este apartado</button>
+      <button value="remove" class="danger">Quitar de este lugar</button>
       <button value="ok" class="primary">Guardar</button>
     </div>
   </form>
 </dialog>
 
-<!-- Hoja para crear / editar un apartado -->
+<!-- Hoja para crear / editar un lugar -->
 <dialog id="groupDialog">
-  <form method="dialog">
-    <h3 id="groupTitle">Nuevo apartado</h3>
+  <form method="dialog" id="groupForm">
+    <h3 id="groupTitle">Nuevo lugar</h3>
     <label>Nombre <input id="groupName" placeholder="p. ej. Casa, Trabajo, Gimnasio" maxlength="30"></label>
+    <label>Dirección</label>
+    <div class="row">
+      <input id="addrInput" placeholder="Calle, número, Madrid" aria-label="Dirección" autocomplete="street-address">
+      <button type="button" id="addrBtn" class="primary">Buscar</button>
+    </div>
+    <div id="addrResults"></div>
+    <button type="button" id="hereBtn" class="ghost wide">📍 Usar mi ubicación actual</button>
+    <p id="placeLoc" class="muted small"></p>
     <div class="row end">
-      <button value="delete" id="groupDelete" class="danger">Borrar apartado</button>
+      <button value="delete" id="groupDelete" class="danger">Borrar</button>
       <span class="row">
-        <button value="cancel" class="ghost">Cancelar</button>
+        <button value="cancel" class="ghost" formnovalidate>Cancelar</button>
         <button value="ok" class="primary">Guardar</button>
       </span>
     </div>

@@ -1,5 +1,5 @@
 // Cachea la "carcasa" de la app para que abra rápido. Los tiempos siempre van a la red.
-const CACHE = 'mibus-v2';
+const CACHE = 'mibus-v3';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-180.png'];
 
 self.addEventListener('install', e => {
@@ -10,7 +10,8 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  if (url.origin !== location.origin || e.request.method !== 'GET') return; // API: directo a la red
+  if (url.origin !== location.origin || e.request.method !== 'GET') return; // APIs externas: directo a la red
+  if (url.pathname.includes('/data/')) return; // horarios: siempre de la red (el navegador ya cachea)
   // red primero, caché si no hay conexión
   e.respondWith(
     fetch(e.request).then(r => {
